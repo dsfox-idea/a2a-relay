@@ -44,6 +44,10 @@ _TEXTS: dict[str, tuple[str, str]] = {
         "вызывай инструменты. Если есть запрос на решение, попроси владельца ответить «да» или «нет»: его ответ "
         "применит код плагина, сам ты решений не принимаешь."),
     "feed.this_machine": ("this machine", "эта машина"),
+    "feed.stale": ("… {count} older event(s) from {first} to {last} are not listed; the full texts are in "
+                   "~/.hermes/a2a_conversations/.",
+                   "… ещё {count} старых событий с {first} по {last} не перечислены; полные тексты лежат в "
+                   "~/.hermes/a2a_conversations/."),
     "feed.inbound": ("⇠ {peer} → {node} (task {id}):\n{text}", "⇠ {peer} → {node} (задача {id}):\n{text}"),
     "feed.reply": ("⇢ reply {node} → {peer} (task {id}):\n{text}", "⇢ ответ {node} → {peer} (задача {id}):\n{text}"),
     "feed.call": ("⇢ {node} → {peer} (call from another session, {id}):\n{text}",

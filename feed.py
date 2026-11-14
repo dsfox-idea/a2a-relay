@@ -19,6 +19,7 @@ _CHOICES = {f"choice.{c}" for c in ("once", "session", "always", "deny", "timeou
 _QUIET_SECONDS = 3.0         # flush once no new record arrived for this long...
 _REPLY_WAIT_SECONDS = 20.0   # ...but hold an unanswered inbound task this long to merge its reply
 _MAX_INBOUND_IDS = 300
+_STALE_SECONDS = 24 * 3600   # older non-approval events are counted, not listed (a chat opened after days)
 def _pid_alive(pid: int) -> bool:
     if os.name == "nt":
         return _pid_alive_windows(pid)
@@ -262,7 +263,7 @@ class FeedRelay:
             if not urgent and not (quiet and (not waiting or now - oldest >= _REPLY_WAIT_SECONDS)):
                 return False
             batch, session_key = list(self._buffer), self._session_key
-        text = t("feed.header") + "\n\n".join(e["text"] for e in batch) + t("feed.footer")
+        text = t("feed.header") + "\n\n".join(self._listing(batch, now)) + t("feed.footer")
         try:
             delivered = self._inject(session_key, text)
         except Exception:
@@ -277,6 +278,19 @@ class FeedRelay:
             self._queued_prompts.extend(asked)
         logger.info("a2a-relay: delivered %d event(s) to %s", len(batch), session_key)
         return True
+
+    @staticmethod
+    def _listing(batch: list[dict], now: float) -> list[str]:
+        """Event texts for one notice. Events older than a day collapse into one count line; approval
+        requests always stay, since the owner must answer them."""
+        def stale(event: dict) -> bool:
+            return event["kind"] != "approval" and now - float(event.get("ts") or now) >= _STALE_SECONDS
+        stamps = sorted(float(e["ts"]) for e in batch if stale(e))
+        listed = [e["text"] for e in batch if not stale(e)]
+        if not stamps:
+            return listed
+        day = lambda ts: time.strftime("%Y-%m-%d", time.localtime(ts))
+        return listed + [t("feed.stale", count=len(stamps), first=day(stamps[0]), last=day(stamps[-1]))]
 
     def note_turn(self, text: str) -> None:
         """A turn starts in the owner's chat. Accepted injections only queue while the agent works, so a

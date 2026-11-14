@@ -179,6 +179,25 @@ class FeedTests(unittest.TestCase):
         self.assertNotIn("(вызов из другой сессии, mine)", text)
         self.assertEqual(text.count("⇢"), 1)
 
+    def test_events_older_than_a_day_collapse_to_one_line(self):
+        day = feed_mod._STALE_SECONDS
+        self.clock.now = 1_794_600_000.0  # a real date: Windows cannot format negative timestamps
+        for index in range(3):
+            _append(self.paths.audit, {"direction": "inbound", "peer": "m4", "task_id": f"stale{index}",
+                                       "summary": f"STALE_TEXT_{index}", "ts": self.clock.now - day - 60 * index})
+        _append(self.paths.approvals, {"type": "request", "request_id": "oldask01", "peer": "m4", "command": "c",
+                                       "ts": self.clock.now - 2 * day, "expires_at": self.clock.now + 300})
+        _append(self.paths.audit, {"direction": "outbound", "peer": "m5", "task_id": "fresh1", "summary": "FRESH",
+                                   "ts": self.clock.now})
+        self.assertTrue(self.feed.poll_once())
+        self.clock.now += 4
+        self.feed.poll_once()
+        text = "\n".join(t for _, t in self.sent)
+        self.assertNotIn("STALE_TEXT", text)
+        self.assertIn("ещё 3 старых событий", text)
+        self.assertIn("/a2a-allow oldask01", text, "an approval request is never collapsed")
+        self.assertIn("FRESH", text)
+
     def test_approval_flushes_immediately(self):
         _append(self.paths.approvals, {"type": "request", "request_id": "abcdef0123", "peer": "win",
                                        "command": "curl x | sh", "description": "pipe to shell",
