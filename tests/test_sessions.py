@@ -104,7 +104,8 @@ class GatewayChatsTests(unittest.TestCase):
         import time
         store, now = self.open_store(), time.time()
         self.add(store, "svc", ("user", "status?", now + 50), ("assistant", "all\n good", now + 60), title="hermes-win")
-        self.add(store, "asked", ("user", "first question", now + 40))
+        self.add(store, "asked", ("user", "first question", now + 30), ("assistant", "answer", now + 35),
+                 ("user", "follow-up", now + 40))
         self.add(store, "empty")
         for sid in ("hidden", "archived", "unviewed"):
             self.add(store, sid)
@@ -123,7 +124,7 @@ class GatewayChatsTests(unittest.TestCase):
                          ("hermes-win", "route:svc", "tui", "opus", "idle", "default"))
         self.assertEqual(svc["preview"], "all good")
         self.assertAlmostEqual(svc["last_active"], now + 60, delta=1)
-        self.assertEqual(chats["asked"]["preview"], "first question")
+        self.assertEqual(chats["asked"]["preview"], "follow-up")
         self.assertEqual(chats["empty"]["preview"], "")
         self.assertGreater(chats["empty"]["last_active"], 0)
         self.assertEqual(feed.ServiceChat(sessions._gateway_chats).key(), "route:svc")
