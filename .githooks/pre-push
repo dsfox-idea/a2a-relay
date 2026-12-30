@@ -5,6 +5,9 @@
 set -euo pipefail
 root="$(git rev-parse --show-toplevel)"
 log="${TMPDIR:-/tmp}/a2a-relay-pre-push.log"
+# Git exports GIT_DIR to a hook when the push comes from a linked worktree; the suite's own `git init` and
+# `git commit` would then write to this repository instead of their temporary ones.
+unset $(git rev-parse --local-env-vars)
 if ! command -v hermes >/dev/null 2>&1; then
   echo "pre-push: 'hermes' is not on PATH; the tests run inside Hermes (hermes --run-module)." >&2
   exit 1
