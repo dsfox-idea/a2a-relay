@@ -96,7 +96,7 @@ def _gateway_chats() -> list[dict]:
         return []
     from gateway.config import Platform
     from gateway.session_authorities import all_authorities
-    from hermes_state_sessions import INTERNAL_LISTING_SOURCES
+    internal_sources = _internal_listing_sources()
     chats = []
     for authority in all_authorities(runner):
         if authority is None or getattr(authority, "retiring", False) or getattr(authority, "retired", False):
@@ -104,19 +104,59 @@ def _gateway_chats() -> list[dict]:
         profile = _profile_name(authority.profile_id)
         for sid, live in list(authority.sessions.items()):
             source = getattr(live, "source", None)
-            if source is None or source.platform != Platform.LOCAL or live.superseded or not live.subscribers:
+            if source is None or source.platform != Platform.LOCAL or getattr(live, "superseded", False) \
+                    or not live.subscribers:
                 continue
-            row = authority.db.get_session_list_row(sid) or {}
-            if row.get("source") in INTERNAL_LISTING_SOURCES or row.get("hidden") or row.get("archived"):
+            row = _stored_row(authority, sid)
+            if row.get("source") in internal_sources or row.get("hidden") or row.get("archived"):
                 continue
             busy = live.task is not None and not live.task.done()
             started = float(row.get("started_at") or 0)
+            last_active, preview = _stored_activity(authority, sid)
             chats.append({"id": sid, "session_key": live.route, "title": row.get("title") or "", "profile": profile,
                           "source": row.get("source") or "", "status": "working" if busy else "idle",
                           "model": row.get("model") or "", "cwd": _session_cwd(runner, source),
-                          "started_at": started, "last_active": _last_active(authority.db, sid) or started,
-                          "preview": _preview(authority.db, sid)})
+                          "started_at": started, "last_active": last_active or started, "preview": preview})
     return chats
+
+
+# Hermes replaced ``authority.db`` (SessionDB) with the ``authority.persistence`` storage interface in November
+# 2026. Peers update at different times, so the readers below serve both.
+
+def _internal_listing_sources() -> tuple:
+    try:
+        from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
+    except ImportError:
+        from hermes_state_sessions import INTERNAL_LISTING_SOURCES
+    return INTERNAL_LISTING_SOURCES
+
+
+def _stored_row(authority, sid: str) -> dict:
+    store = getattr(authority, "persistence", None)
+    if store is None:
+        return authority.db.get_session_list_row(sid) or {}
+    row = store.sessions.list_row(sid)
+    if row is None:
+        return {}
+    return {k: getattr(row, k) for k in ("source", "title", "started_at", "model", "hidden", "archived")}
+
+
+def _stored_activity(authority, sid: str) -> tuple[float, str]:
+    """When the chat was last active (0 when unknown) and a preview: its newest reply, else its first prompt
+    (from SessionDB: its newest message)."""
+    store = getattr(authority, "persistence", None)
+    if store is None:
+        return _last_active(authority.db, sid), _preview(authority.db, sid)
+    try:
+        # A compressed chat goes on in another row; its activity is there.
+        segment = store.lineage.current_segments([sid]).get(sid, sid)
+        facts = store.sessions.picker_session_facts([], [segment], [segment])
+        columns = facts.segments.get(segment)
+        text = facts.last_replies.get(segment) or (columns.preview if columns else "")
+        return float((columns.last_active if columns else 0) or 0), " ".join(str(text or "").split())[:_PREVIEW]
+    except Exception:
+        logger.debug("a2a-relay: no activity for session %s", sid, exc_info=True)
+        return 0.0, ""
 
 
 def _session_cwd(runner, source) -> str:

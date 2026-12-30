@@ -4,15 +4,21 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 import threading
+import types
 import unittest
 import urllib.error
 import urllib.request
+from pathlib import Path
+from unittest import mock
 
 from test_jobs import _load
 
 sessions = _load("sessions")
 fleet = _load("fleet")
+feed = _load("feed")
+restart = _load("restart")
 
 SECRET = "s3cret"
 
@@ -55,6 +61,88 @@ class LocalSessionsTests(unittest.TestCase):
     def test_profile_name(self):
         self.assertEqual(sessions._profile_name("C:/Users/x/AppData/Local/hermes/profiles/growser"), "growser")
         self.assertEqual(sessions._profile_name("C:/Users/x/AppData/Local/hermes"), "default")
+
+
+def live_chat(sid, viewed=True, **extra):
+    from gateway.config import Platform
+    return types.SimpleNamespace(source=types.SimpleNamespace(platform=Platform.LOCAL, chat_id=sid),
+                                 route=f"route:{sid}", task=None,
+                                 subscribers={"viewer": object()} if viewed else {}, **extra)
+
+
+class GatewayChatsTests(unittest.TestCase):
+    """The listing against what the gateway really holds: the unit tests above feed ``LocalSessions`` ready rows,
+    so a Hermes storage change broke the live listing unseen."""
+
+    def serve(self, **authority):
+        runner = types.SimpleNamespace(session_authorities=[types.SimpleNamespace(profile_id="C:/hermes", **authority)])
+        patcher = mock.patch.object(restart, "_gateway_runner", lambda: runner)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def open_store(self):
+        try:
+            from persistence_assembly import open_persistence, profile_scope
+        except ImportError:
+            self.skipTest("this Hermes keeps chats in SessionDB")
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        store = open_persistence(profile_scope(home=Path(home.name)), eager=True)
+        self.addCleanup(store.close)
+        return store
+
+    def add(self, store, sid, *messages, source="tui", title=None):
+        from persistence.conversation.messages import NewMessage
+        from persistence.conversation.sessions import NewSession
+        store.sessions.create(NewSession(session_id=sid, source=source, model="opus"))
+        if title:
+            store.sessions.set_title(sid, title)
+        for role, content, at in messages:
+            store.messages.append(sid, NewMessage(role=role, content=content, timestamp=at))
+
+    def test_storage_interface(self):
+        import time
+        store, now = self.open_store(), time.time()
+        self.add(store, "svc", ("user", "status?", now + 50), ("assistant", "all\n good", now + 60), title="hermes-win")
+        self.add(store, "asked", ("user", "first question", now + 40))
+        self.add(store, "empty")
+        for sid in ("hidden", "archived", "unviewed"):
+            self.add(store, sid)
+        self.add(store, "internal", source="oneshot")
+        store.sessions.set_hidden("hidden", True)
+        store.sessions.set_archived("archived", True)
+        self.serve(persistence=store, sessions={
+            sid: live_chat(sid, viewed=sid != "unviewed")
+            for sid in ("svc", "asked", "empty", "hidden", "archived", "internal", "unviewed")})
+
+        chats = {c["id"]: c for c in sessions._gateway_chats()}
+
+        self.assertEqual(set(chats), {"svc", "asked", "empty"})
+        svc = chats["svc"]
+        self.assertEqual((svc["title"], svc["session_key"], svc["source"], svc["model"], svc["status"], svc["profile"]),
+                         ("hermes-win", "route:svc", "tui", "opus", "idle", "default"))
+        self.assertEqual(svc["preview"], "all good")
+        self.assertAlmostEqual(svc["last_active"], now + 60, delta=1)
+        self.assertEqual(chats["asked"]["preview"], "first question")
+        self.assertEqual(chats["empty"]["preview"], "")
+        self.assertGreater(chats["empty"]["last_active"], 0)
+        self.assertEqual(feed.ServiceChat(sessions._gateway_chats).key(), "route:svc")
+
+    def test_session_db(self):
+        rows = {"svc": {"source": "tui", "title": "hermes-m4", "started_at": 5, "model": "opus"},
+                "internal": {"source": "oneshot"}, "taken-over": {"source": "tui"}}
+        conn = mock.MagicMock()
+        conn.execute.return_value.fetchone.return_value = {"role": "user", "content": "hi\nthere", "timestamp": 9}
+        db = mock.MagicMock()
+        db.get_session_list_row.side_effect = rows.get
+        db._read_ctx.return_value.__enter__.return_value = conn
+        self.serve(db=db, sessions={sid: live_chat(sid, superseded=sid == "taken-over") for sid in rows})
+
+        (card,) = sessions._gateway_chats()
+
+        self.assertEqual((card["id"], card["title"], card["last_active"], card["preview"]),
+                         ("svc", "hermes-m4", 9.0, "hi there"))
+        self.assertEqual(feed.ServiceChat(sessions._gateway_chats).key(), "route:svc")
 
 
 class ProjectForwardGuardTests(unittest.TestCase):
