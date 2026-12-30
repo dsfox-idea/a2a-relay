@@ -142,18 +142,15 @@ def _stored_row(authority, sid: str) -> dict:
 
 
 def _stored_activity(authority, sid: str) -> tuple[float, str]:
-    """When the chat was last active (0 when unknown) and a preview: its newest reply, else its first prompt
-    (from SessionDB: its newest message)."""
+    """When the chat was last active (0 when unknown) and the start of its newest message."""
     store = getattr(authority, "persistence", None)
     if store is None:
         return _last_active(authority.db, sid), _preview(authority.db, sid)
     try:
         # A compressed chat goes on in another row; its activity is there.
         segment = store.lineage.current_segments([sid]).get(sid, sid)
-        facts = store.sessions.picker_session_facts([], [segment], [segment])
-        columns = facts.segments.get(segment)
-        text = facts.last_replies.get(segment) or (columns.preview if columns else "")
-        return float((columns.last_active if columns else 0) or 0), " ".join(str(text or "").split())[:_PREVIEW]
+        text = store.messages.latest_dialogue_message(segment)
+        return float(store.sessions.last_active(segment) or 0), " ".join(str(text or "").split())[:_PREVIEW]
     except Exception:
         logger.debug("a2a-relay: no activity for session %s", sid, exc_info=True)
         return 0.0, ""
